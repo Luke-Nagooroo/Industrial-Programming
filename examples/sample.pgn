@@ -1,0 +1,31 @@
+[Event "Rated Blitz game"]
+[Site "https://lichess.org/example1"]
+[White "Alice"]
+[Black "Bob"]
+[Result "1-0"]
+[UTCDate "2025.01.01"]
+[UTCTime "12:00:00"]
+[WhiteElo "1500"]
+[BlackElo "1600"]
+[WhiteRatingDiff "+8"]
+[BlackRatingDiff "-8"]
+[Opening "Sicilian Defense: Example Variation"]
+[TimeControl "300+0"]
+
+1. e4 c5 1-0
+
+[Event "Rated Rapid game"]
+[Site "https://lichess.org/example2"]
+[White "Bob"]
+[Black "Alice"]
+[Result "0-1"]
+[UTCDate "2025.01.02"]
+[UTCTime "12:00:00"]
+[WhiteElo "1592"]
+[BlackElo "1508"]
+[WhiteRatingDiff "-7"]
+[BlackRatingDiff "+7"]
+[Opening "Caro-Kann Defense"]
+[TimeControl "600+0"]
+
+1. e4 c6 0-1
