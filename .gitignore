@@ -221,3 +221,12 @@ __marimo__/
 
 # Streamlit
 .streamlit/secrets.toml
+
+# Downloaded datasets and generated databases
+*.pgn.zst
+*.sqlite3
+*.sqlite5
+*.sqlite6
+
+# Keep the small shared example database
+!examples/real-sample-20.sqlite3
