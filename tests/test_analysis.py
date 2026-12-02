@@ -3,7 +3,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from chess_analytics.analysis import opening_popularity
+from chess_analytics.analysis import most_improved, opening_popularity
 from chess_analytics.database import create_tables, save_game
 
 
@@ -133,6 +133,84 @@ class TestOpeningPopularityCutOff(unittest.TestCase):
 
         names = [name for name, _ in opening_popularity(self.db_path)]
         self.assertNotIn("French Defense", names)
+
+
+def player_game(white, white_before, white_after, black, black_before, black_after,
+                played_at, time_control="blitz"):
+    """Shorter way to make a game when only the players and ratings matter."""
+    return make_game(
+        white_name=white, white_rating_before=white_before, white_rating_after=white_after,
+        black_name=black, black_rating_before=black_before, black_rating_after=black_after,
+        game_rating=(white_before + black_before) / 2,
+        time_control=time_control, played_at=played_at,
+    )
+
+
+class TestMostImproved(unittest.TestCase):
+    def setUp(self):
+        self.temp_dir = tempfile.TemporaryDirectory()
+        self.db_path = Path(self.temp_dir.name) / "test.sqlite3"
+
+    def tearDown(self):
+        self.temp_dir.cleanup()
+
+    def build(self, games):
+        build_database(self.db_path, games)
+
+    def test_games_out_of_order_and_both_colours(self):
+        # Games are saved out of time order (14:00, 10:00, 12:00).
+        # Alice plays as both white and black:
+        #   first game by time (10:00, as black) starts at 1400,
+        #   last game by time (14:00, as white) ends at 1600  ->  +200 over 3 games.
+        # Only 3 players exist, so this also checks the fewer-than-ten case.
+        self.build([
+            player_game("Alice", 1580, 1600, "Dan", 1600, 1580, "2026-08-01T14:00:00Z"),
+            player_game("Eve", 1400, 1410, "Alice", 1400, 1390, "2026-08-01T10:00:00Z"),
+            player_game("Alice", 1390, 1580, "Eve", 1410, 1400, "2026-08-01T12:00:00Z"),
+        ])
+
+        self.assertEqual(most_improved(self.db_path, "blitz"), [
+            {"name": "Alice", "start_rating": 1400, "final_rating": 1600, "change": 200, "games": 3},
+            {"name": "Eve", "start_rating": 1400, "final_rating": 1400, "change": 0, "games": 2},
+            {"name": "Dan", "start_rating": 1600, "final_rating": 1580, "change": -20, "games": 1},
+        ])
+
+    def test_only_selected_time_control_is_counted(self):
+        # Frank's huge bullet gain must not appear in the blitz results.
+        self.build([
+            player_game("Frank", 1000, 2000, "Gina", 1500, 1490, "2026-08-01T09:00:00Z", "bullet"),
+            player_game("Hana", 1500, 1510, "Ivan", 1500, 1490, "2026-08-01T10:00:00Z", "blitz"),
+        ])
+
+        names = [player["name"] for player in most_improved(self.db_path, "blitz")]
+        self.assertEqual(names, ["Hana", "Ivan"])
+
+    def test_same_timestamp_uses_game_order(self):
+        # Both of Hank's games have the same timestamp; the one saved second
+        # counts as his last game, so his final rating is 1530, not 1510.
+        self.build([
+            player_game("Hank", 1500, 1510, "Ian", 1500, 1490, "2026-08-01T10:00:00Z"),
+            player_game("Hank", 1510, 1530, "Jay", 1500, 1480, "2026-08-01T10:00:00Z"),
+        ])
+
+        hank = most_improved(self.db_path, "blitz")[0]
+        self.assertEqual(hank["name"], "Hank")
+        self.assertEqual(hank["final_rating"], 1530)
+        self.assertEqual(hank["change"], 30)
+
+    def test_missing_final_rating_uses_last_known_rating(self):
+        # Kim's last game has no rating change recorded, so her final
+        # rating comes from her previous game (1550).
+        self.build([
+            player_game("Kim", 1500, 1550, "Leo", 1500, 1450, "2026-08-01T10:00:00Z"),
+            player_game("Kim", 1550, None, "Max", 1500, None, "2026-08-01T11:00:00Z"),
+        ])
+
+        results = most_improved(self.db_path, "blitz")
+        self.assertEqual(results[0],
+                         {"name": "Kim", "start_rating": 1500, "final_rating": 1550, "change": 50, "games": 2})
+        # Max has no known final rating at all, so he is left out.
+        self.assertNotIn("Max", [player["name"] for player in results])
 
 
 if __name__ == "__main__":

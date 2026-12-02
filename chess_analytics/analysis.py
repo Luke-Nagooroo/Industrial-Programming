@@ -84,3 +84,85 @@ def opening_popularity(db_path, time_control=None, min_rating=None, max_rating=N
         if percentage >= 1:
             results.append((name, percentage))
     return results
+
+def most_improved(db_path, time_control):
+    """Return the ten players whose rating improved the most.
+
+    A player's improvement is their rating after their last game minus
+    their rating before their first game, counting only games in the
+    chosen time control. Games are ordered by time; games with the same
+    timestamp are ordered by game_id (the order they appeared in the data).
+
+    Args:
+        db_path: path to the processed SQLite database.
+        time_control: "bullet", "blitz" or "rapid" (required).
+
+    Returns:
+        Up to ten dictionaries with the keys "name", "start_rating",
+        "final_rating", "change" and "games", biggest improvement first.
+        Players with the same change are ordered by name.
+        An empty list if there are no games in that time control.
+
+    If a game has no recorded rating change, the player's final rating
+    is taken from their last game that does have one.
+    """
+    if time_control not in TIME_CONTROLS:
+        raise ValueError(f"Time control must be one of {', '.join(TIME_CONTROLS)}.")
+
+    # Each game appears twice: once for the white player, once for the black player.
+    query = """
+        SELECT players.name AS name,
+               games.white_rating_before AS rating_before,
+               games.white_rating_after AS rating_after,
+               games.played_at AS played_at,
+               games.game_id AS game_id
+        FROM games
+        JOIN players ON games.white_player_id = players.player_id
+        WHERE games.time_control = ?
+
+        UNION ALL
+
+        SELECT players.name,
+               games.black_rating_before,
+               games.black_rating_after,
+               games.played_at,
+               games.game_id
+        FROM games
+        JOIN players ON games.black_player_id = players.player_id
+        WHERE games.time_control = ?
+
+        ORDER BY played_at, game_id
+    """
+
+    players = {}
+    connection = open_database(db_path)
+    try:
+        # Rows arrive in time order, so the first row for a player is their
+        # first game and the last row is their last game.
+        for name, rating_before, rating_after, played_at, game_id in connection.execute(
+            query, (time_control, time_control)
+        ):
+            if name not in players:
+                players[name] = {"start_rating": rating_before, "final_rating": None, "games": 0}
+            player = players[name]
+            player["games"] += 1
+            if rating_after is not None:
+                player["final_rating"] = rating_after
+    finally:
+        connection.close()
+
+    results = []
+    for name, player in players.items():
+        if player["final_rating"] is None:
+            continue  # no game with a known final rating, so no change can be calculated
+        results.append({
+            "name": name,
+            "start_rating": player["start_rating"],
+            "final_rating": player["final_rating"],
+            "change": player["final_rating"] - player["start_rating"],
+            "games": player["games"],
+        })
+
+    # Biggest improvement first; ties broken alphabetically by name
+    results.sort(key=lambda player: (-player["change"], player["name"]))
+    return results[:10]
