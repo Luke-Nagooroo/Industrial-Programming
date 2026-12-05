@@ -12,6 +12,15 @@ def choose_database(label):
         label.config(text=path)
 
 
+# Checks that the user has picked a time control
+def check_time_control(box, message_label):
+    time_control = box.get()
+    if time_control == "":
+        message_label.config(text="Please pick a time control.")
+    else:
+        message_label.config(text="You picked " + time_control)
+
+
 def main():
     window = tk.Tk()
     window.title("Chess Analytics")
@@ -34,6 +43,19 @@ def main():
 
     improved_tab = ttk.Frame(notebook)
     notebook.add(improved_tab, text="Most improved players")
+
+    time_label = ttk.Label(improved_tab, text="Time control:")
+    time_label.pack()
+
+    time_box = ttk.Combobox(improved_tab, values=["bullet", "blitz", "rapid"],
+                            state="readonly")
+    time_box.pack()
+
+    time_message = ttk.Label(improved_tab, text="")
+    show_button = ttk.Button(improved_tab, text="Show players",
+                             command=lambda: check_time_control(time_box, time_message))
+    show_button.pack()
+    time_message.pack()
 
     similarity_tab = ttk.Frame(notebook)
     notebook.add(similarity_tab, text="Player similarity")
