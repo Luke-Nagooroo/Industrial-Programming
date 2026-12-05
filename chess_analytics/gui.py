@@ -1,13 +1,27 @@
 """Tkinter window for the chess analytics app."""
 
 import tkinter as tk
+from tkinter import filedialog
 from tkinter import ttk
+
+
+# This will let the user pick the database file
+def choose_database(label):
+    path = filedialog.askopenfilename(filetypes=[("Database files", "*.sqlite3 *.db")])
+    if path:
+        label.config(text=path)
 
 
 def main():
     window = tk.Tk()
     window.title("Chess Analytics")
     window.geometry("900x600")
+
+    database_label = ttk.Label(window, text="No database chosen")
+    database_button = ttk.Button(window, text="Choose database",
+                                 command=lambda: choose_database(database_label))
+    database_button.pack()
+    database_label.pack()
 
     notebook = ttk.Notebook(window)
     notebook.pack(fill="both", expand=True)
