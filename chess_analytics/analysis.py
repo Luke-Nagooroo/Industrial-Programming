@@ -166,3 +166,18 @@ def most_improved(db_path, time_control):
     # Biggest improvement first; ties broken alphabetically by name
     results.sort(key=lambda player: (-player["change"], player["name"]))
     return results[:10]
+
+def get_player_names(db_path):
+    """Return every player name in the database, sorted alphabetically.
+
+    Used by the GUI so the user can only pick players that exist.
+    Sorting ignores upper/lower case, so "alice" and "Alice" sit together.
+    """
+    connection = open_database(db_path)
+    try:
+        rows = connection.execute(
+            "SELECT name FROM players ORDER BY name COLLATE NOCASE"
+        ).fetchall()
+    finally:
+        connection.close()
+    return [row[0] for row in rows]

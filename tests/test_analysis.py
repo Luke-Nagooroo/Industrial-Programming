@@ -3,7 +3,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from chess_analytics.analysis import most_improved, opening_popularity
+from chess_analytics.analysis import get_player_names, most_improved, opening_popularity
 from chess_analytics.database import create_tables, save_game
 
 
@@ -211,6 +211,27 @@ class TestMostImproved(unittest.TestCase):
                          {"name": "Kim", "start_rating": 1500, "final_rating": 1550, "change": 50, "games": 2})
         # Max has no known final rating at all, so he is left out.
         self.assertNotIn("Max", [player["name"] for player in results])
+
+
+class TestGetPlayerNames(unittest.TestCase):
+    def setUp(self):
+        self.temp_dir = tempfile.TemporaryDirectory()
+        self.db_path = Path(self.temp_dir.name) / "test.sqlite3"
+
+    def tearDown(self):
+        self.temp_dir.cleanup()
+
+    def test_names_are_unique_and_sorted(self):
+        # Alice plays twice (as white and as black) but should appear once.
+        build_database(self.db_path, [
+            make_game(white_name="charlie", black_name="Alice"),
+            make_game(white_name="Alice", black_name="Bob"),
+        ])
+        self.assertEqual(get_player_names(self.db_path), ["Alice", "Bob", "charlie"])
+
+    def test_missing_database_file(self):
+        with self.assertRaises(FileNotFoundError):
+            get_player_names(Path(self.temp_dir.name) / "missing.sqlite3")
 
 
 if __name__ == "__main__":
