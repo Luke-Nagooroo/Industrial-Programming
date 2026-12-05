@@ -109,7 +109,7 @@ def most_improved(db_path, time_control):
     if time_control not in TIME_CONTROLS:
         raise ValueError(f"Time control must be one of {', '.join(TIME_CONTROLS)}.")
 
-    # Each game appears twice: once for the white player, once for the black player.
+    # Each game appears twice that is, once for the white player, once for the black player.
     query = """
         SELECT players.name AS name,
                games.white_rating_before AS rating_before,
@@ -163,7 +163,7 @@ def most_improved(db_path, time_control):
             "games": player["games"],
         })
 
-    # Biggest improvement first; ties broken alphabetically by name
+    # Sort by biggest improvement, then by name
     results.sort(key=lambda player: (-player["change"], player["name"]))
     return results[:10]
 
