@@ -1,4 +1,10 @@
-"""Entry point for the coursework application (not implemented yet)."""
+import sys
+
+from chess_analytics import cli, gui
+
 
 if __name__ == "__main__":
-    print("Chess analytics is under development.")
+    if len(sys.argv) == 1:
+        gui.main()
+    else:
+        cli.main()
