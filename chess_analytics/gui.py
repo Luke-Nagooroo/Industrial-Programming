@@ -1,8 +1,13 @@
 """Tkinter window for the chess analytics app."""
 
+import sqlite3
 import tkinter as tk
 from tkinter import filedialog
 from tkinter import ttk
+
+from chess_analytics.analysis import most_improved
+
+NO_DATABASE = "No database chosen"
 
 
 # This will let the user pick the database file
@@ -12,13 +17,41 @@ def choose_database(label):
         label.config(text=path)
 
 
-# Checks that the user has picked a time control
-def check_time_control(box, message_label):
-    time_control = box.get()
+# Empties the table, then adds one row for each player
+def fill_table(table, players):
+    for row in table.get_children():
+        table.delete(row)
+
+    for player in players:
+        values = (player["name"], player["start_rating"], player["final_rating"],
+                  player["change"], player["games"])
+        table.insert("", "end", values=values)
+
+
+# Gets the most improved players and shows them, or shows what went wrong
+def show_players(database_label, time_box, message_label, table):
+    fill_table(table, [])
+    database_path = database_label.cget("text")
+    time_control = time_box.get()
+
+    if database_path == NO_DATABASE:
+        message_label.config(text="Please choose a database.")
+        return
     if time_control == "":
         message_label.config(text="Please pick a time control.")
+        return
+
+    try:
+        players = most_improved(database_path, time_control)
+    except (OSError, sqlite3.Error) as error:
+        message_label.config(text=f"Could not read the database: {error}")
+        return
+
+    if len(players) == 0:
+        message_label.config(text="No players found for " + time_control + ".")
     else:
-        message_label.config(text="You picked " + time_control)
+        fill_table(table, players)
+        message_label.config(text="")
 
 
 def main():
@@ -26,7 +59,7 @@ def main():
     window.title("Chess Analytics")
     window.geometry("900x600")
 
-    database_label = ttk.Label(window, text="No database chosen")
+    database_label = ttk.Label(window, text=NO_DATABASE)
     database_button = ttk.Button(window, text="Choose database",
                                  command=lambda: choose_database(database_label))
     database_button.pack()
@@ -53,9 +86,17 @@ def main():
 
     time_message = ttk.Label(improved_tab, text="")
     show_button = ttk.Button(improved_tab, text="Show players",
-                             command=lambda: check_time_control(time_box, time_message))
+                             command=lambda: show_players(database_label, time_box,
+                                                          time_message, player_table))
     show_button.pack()
     time_message.pack()
+
+    player_columns = ("Name", "Start rating", "Final rating", "Change", "Games")
+    player_table = ttk.Treeview(improved_tab, columns=player_columns, show="headings")
+    for column in player_columns:
+        player_table.heading(column, text=column)
+        player_table.column(column, width=150)
+    player_table.pack(fill="both", expand=True)
 
     similarity_tab = ttk.Frame(notebook)
     notebook.add(similarity_tab, text="Player similarity")
