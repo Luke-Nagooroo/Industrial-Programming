@@ -92,11 +92,10 @@ def most_improved(db_path, time_control):
     their rating before their first game, counting only games in the
     chosen time control. Games are ordered by time; games with the same
     timestamp are ordered by game_id (the order they appeared in the data).
-
-    Args:
-        db_path: path to the processed SQLite database.
-        time_control: "bullet", "blitz" or "rapid" (required).
-
+    Players whose last game has no recorded post-game rating are excluded.
+          Args:
+          db_path: path to the processed SQLite database.
+          time_control: "bullet", "blitz" or "rapid" (required).
     Returns:
         Up to ten dictionaries with the keys "name", "start_rating",
         "final_rating", "change" and "games", biggest improvement first.
@@ -146,15 +145,14 @@ def most_improved(db_path, time_control):
                 players[name] = {"start_rating": rating_before, "final_rating": None, "games": 0}
             player = players[name]
             player["games"] += 1
-            if rating_after is not None:
-                player["final_rating"] = rating_after
+            player["final_rating"] = rating_after
     finally:
         connection.close()
 
     results = []
     for name, player in players.items():
         if player["final_rating"] is None:
-            continue  # no game with a known final rating, so no change can be calculated
+            continue   # The last game's post-game rating is unknown.
         results.append({
             "name": name,
             "start_rating": player["start_rating"],

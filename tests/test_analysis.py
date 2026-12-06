@@ -198,19 +198,25 @@ class TestMostImproved(unittest.TestCase):
         self.assertEqual(hank["final_rating"], 1530)
         self.assertEqual(hank["change"], 30)
 
-    def test_missing_final_rating_uses_last_known_rating(self):
-        # Kim's last game has no rating change recorded, so her final
-        # rating comes from her previous game (1550).
+    def test_player_with_unknown_last_rating_is_excluded(self):
+        # Kim's last game's post-game rating is unknown.
         self.build([
-            player_game("Kim", 1500, 1550, "Leo", 1500, 1450, "2026-08-01T10:00:00Z"),
-            player_game("Kim", 1550, None, "Max", 1500, None, "2026-08-01T11:00:00Z"),
+            player_game(
+                "Kim", 1500, 1550, "Leo", 1500, 1450,
+                "2026-08-01T10:00:00Z",
+            ),
+            player_game(
+                "Kim", 1550, None, "Max", 1500, None,
+                "2026-08-01T11:00:00Z",
+            ),
         ])
 
         results = most_improved(self.db_path, "blitz")
-        self.assertEqual(results[0],
-                         {"name": "Kim", "start_rating": 1500, "final_rating": 1550, "change": 50, "games": 2})
-        # Max has no known final rating at all, so he is left out.
-        self.assertNotIn("Max", [player["name"] for player in results])
+        names = [player["name"] for player in results]
+
+        self.assertNotIn("Kim", names)
+        self.assertNotIn("Max", names)
+        self.assertIn("Leo", names)
 
 
 class TestGetPlayerNames(unittest.TestCase):
