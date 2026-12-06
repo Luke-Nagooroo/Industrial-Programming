@@ -8,7 +8,8 @@ from tkinter import ttk
 from matplotlib.backends.backend_tkagg import FigureCanvasTkAgg
 from matplotlib.figure import Figure
 
-from chess_analytics.analysis import most_improved, opening_popularity
+from chess_analytics.analysis import get_player_names, most_improved, opening_popularity
+from chess_analytics.similarity import SIMILARITY_METRICS, find_similar_players
 
 NO_DATABASE = "No database chosen"
 
@@ -78,6 +79,71 @@ def show_openings(database_label, time_box, min_box, max_box, message_label,
     else:
         draw_chart(figure, canvas, openings)
         message_label.config(text="")
+
+
+# I load the player names into the drop-down
+def load_players(database_label, player_box, message_label, names):
+    player_box.set("")
+    names.clear()
+    database_path = database_label.cget("text")
+
+    if database_path == NO_DATABASE:
+        message_label.config(text="Please choose a database.")
+        return
+
+    try:
+        names.extend(get_player_names(database_path))
+    except (OSError, sqlite3.Error) as error:
+        message_label.config(text=f"Could not read the database: {error}")
+        return
+
+    player_box.config(values=names)
+    message_label.config(text=str(len(names)) + " players loaded.")
+
+
+# I only keep the names that match what was typed
+def search_players(player_box, names):
+    typed = player_box.get().lower()
+    player_box.config(values=[name for name in names if typed in name.lower()])
+
+
+# I fill the similar players table
+def fill_similar_table(table, similar):
+    for row in table.get_children():
+        table.delete(row)
+
+    for name, distance in similar:
+        table.insert("", "end", values=(name, round(distance, 3)))
+
+
+# I find the similar players and show them
+def show_similar(database_label, player_box, metric_box, message_label, table, names):
+    fill_similar_table(table, [])
+    database_path = database_label.cget("text")
+    player = player_box.get()
+    metric = metric_box.get()
+
+    if database_path == NO_DATABASE:
+        message_label.config(text="Please choose a database.")
+        return
+    if player not in names:
+        message_label.config(text="Please pick a player from the list.")
+        return
+    if metric == "":
+        message_label.config(text="Please pick a similarity type.")
+        return
+
+    try:
+        similar = find_similar_players(database_path, player, SIMILARITY_METRICS[metric])
+    except (OSError, sqlite3.Error, ValueError) as error:
+        message_label.config(text=f"Could not find similar players: {error}")
+        return
+
+    if len(similar) == 0:
+        message_label.config(text="No similar players found for " + player + ".")
+    else:
+        fill_similar_table(table, similar)
+        message_label.config(text="Found " + str(len(similar)) + " similar players.")
 
 
 # I fill the table with the players
@@ -192,6 +258,40 @@ def main():
 
     similarity_tab = ttk.Frame(notebook)
     notebook.add(similarity_tab, text="Player similarity")
+
+    player_names = []
+    similar_message = ttk.Label(similarity_tab, text="")
+
+    load_button = ttk.Button(similarity_tab, text="Load players",
+                             command=lambda: load_players(database_label, player_box,
+                                                          similar_message, player_names))
+    load_button.pack()
+
+    player_label = ttk.Label(similarity_tab, text="Player (type to search):")
+    player_label.pack()
+    player_box = ttk.Combobox(similarity_tab)
+    player_box.bind("<KeyRelease>", lambda event: search_players(player_box, player_names))
+    player_box.pack()
+
+    metric_label = ttk.Label(similarity_tab, text="Similarity type:")
+    metric_label.pack()
+    metric_box = ttk.Combobox(similarity_tab, values=list(SIMILARITY_METRICS),
+                              state="readonly")
+    metric_box.pack()
+
+    similar_button = ttk.Button(similarity_tab, text="Find similar players",
+                                command=lambda: show_similar(database_label, player_box,
+                                                             metric_box, similar_message,
+                                                             similar_table, player_names))
+    similar_button.pack()
+    similar_message.pack()
+
+    similar_columns = ("Name", "Distance")
+    similar_table = ttk.Treeview(similarity_tab, columns=similar_columns, show="headings")
+    for column in similar_columns:
+        similar_table.heading(column, text=column)
+        similar_table.column(column, width=150)
+    similar_table.pack(fill="both", expand=True)
 
     window.mainloop()
 
