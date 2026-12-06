@@ -5,19 +5,82 @@ import tkinter as tk
 from tkinter import filedialog
 from tkinter import ttk
 
-from chess_analytics.analysis import most_improved
+from matplotlib.backends.backend_tkagg import FigureCanvasTkAgg
+from matplotlib.figure import Figure
+
+from chess_analytics.analysis import most_improved, opening_popularity
 
 NO_DATABASE = "No database chosen"
 
 
-# This will let the user pick the database file
+# I let the user pick the database file
 def choose_database(label):
     path = filedialog.askopenfilename(filetypes=[("Database files", "*.sqlite3 *.db")])
     if path:
         label.config(text=path)
 
 
-# Empties the table, then adds one row for each player
+# I turn the rating text into a number
+def read_rating(text, name):
+    text = text.strip()
+    if text == "":
+        return None
+    if not text.isdigit():
+        raise ValueError(name + " rating must be a whole number.")
+    return int(text)
+
+
+# I draw the bar chart
+def draw_chart(figure, canvas, openings):
+    figure.clear()
+    if len(openings) > 0:
+        axes = figure.add_subplot(111)
+        axes.bar([name for name, percentage in openings],
+                 [percentage for name, percentage in openings])
+        axes.set_xlabel("Opening")
+        axes.set_ylabel("Percentage of games (%)")
+        axes.tick_params(axis="x", labelrotation=45)
+        for label in axes.get_xticklabels():
+            label.set_horizontalalignment("right")
+        figure.tight_layout()
+    canvas.draw()
+
+
+# I get the openings and show the chart
+def show_openings(database_label, time_box, min_box, max_box, message_label,
+                  figure, canvas):
+    draw_chart(figure, canvas, [])
+    database_path = database_label.cget("text")
+    time_control = time_box.get()
+
+    if database_path == NO_DATABASE:
+        message_label.config(text="Please choose a database.")
+        return
+
+    try:
+        min_rating = read_rating(min_box.get(), "Minimum")
+        max_rating = read_rating(max_box.get(), "Maximum")
+    except ValueError as error:
+        message_label.config(text=str(error))
+        return
+
+    if time_control == "all" or time_control == "":
+        time_control = None
+
+    try:
+        openings = opening_popularity(database_path, time_control, min_rating, max_rating)
+    except (OSError, sqlite3.Error, ValueError) as error:
+        message_label.config(text=f"Could not show the openings: {error}")
+        return
+
+    if len(openings) == 0:
+        message_label.config(text="No games match these choices.")
+    else:
+        draw_chart(figure, canvas, openings)
+        message_label.config(text="")
+
+
+# I fill the table with the players
 def fill_table(table, players):
     for row in table.get_children():
         table.delete(row)
@@ -28,7 +91,7 @@ def fill_table(table, players):
         table.insert("", "end", values=values)
 
 
-# Gets the most improved players and shows them, or shows what went wrong
+# I get the most improved players and show them
 def show_players(database_label, time_box, message_label, table):
     fill_table(table, [])
     database_path = database_label.cget("text")
@@ -73,6 +136,35 @@ def main():
 
     opening_tab = ttk.Frame(notebook)
     notebook.add(opening_tab, text="Opening popularity")
+
+    opening_time_label = ttk.Label(opening_tab, text="Time control:")
+    opening_time_label.pack()
+    opening_time_box = ttk.Combobox(opening_tab, values=["all", "bullet", "blitz", "rapid"],
+                                    state="readonly")
+    opening_time_box.set("all")
+    opening_time_box.pack()
+
+    min_label = ttk.Label(opening_tab, text="Minimum rating (optional):")
+    min_label.pack()
+    min_box = ttk.Entry(opening_tab)
+    min_box.pack()
+
+    max_label = ttk.Label(opening_tab, text="Maximum rating (optional):")
+    max_label.pack()
+    max_box = ttk.Entry(opening_tab)
+    max_box.pack()
+
+    opening_message = ttk.Label(opening_tab, text="")
+    chart_button = ttk.Button(opening_tab, text="Show chart",
+                              command=lambda: show_openings(database_label, opening_time_box,
+                                                            min_box, max_box, opening_message,
+                                                            chart_figure, chart_canvas))
+    chart_button.pack()
+    opening_message.pack()
+
+    chart_figure = Figure()
+    chart_canvas = FigureCanvasTkAgg(chart_figure, master=opening_tab)
+    chart_canvas.get_tk_widget().pack(fill="both", expand=True)
 
     improved_tab = ttk.Frame(notebook)
     notebook.add(improved_tab, text="Most improved players")
