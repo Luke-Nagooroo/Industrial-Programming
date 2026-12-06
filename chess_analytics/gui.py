@@ -1,6 +1,7 @@
 """Tkinter window for the chess analytics app."""
 
 import sqlite3
+import threading
 import tkinter as tk
 from tkinter import filedialog
 from tkinter import ttk
@@ -9,9 +10,12 @@ from matplotlib.backends.backend_tkagg import FigureCanvasTkAgg
 from matplotlib.figure import Figure
 
 from chess_analytics.analysis import get_player_names, most_improved, opening_popularity
+from chess_analytics.preprocessing import preprocess
 from chess_analytics.similarity import SIMILARITY_METRICS, find_similar_players
 
 NO_DATABASE = "No database chosen"
+NO_RAW_FILE = "No raw file chosen"
+NO_OUTPUT_FILE = "No save location chosen"
 
 
 # I let the user pick the database file
@@ -19,6 +23,74 @@ def choose_database(label):
     path = filedialog.askopenfilename(filetypes=[("Database files", "*.sqlite3 *.db")])
     if path:
         label.config(text=path)
+
+
+# I let the user pick the raw file to read
+def choose_raw_file(label):
+    path = filedialog.askopenfilename(filetypes=[("Compressed files", "*.zst")])
+    if path:
+        label.config(text=path)
+
+
+# I let the user pick where the new database is saved
+def choose_output_file(label):
+    path = filedialog.asksaveasfilename(defaultextension=".sqlite3",
+                                        filetypes=[("Database files", "*.sqlite3")])
+    if path:
+        label.config(text=path)
+
+
+# I run preprocess in a thread so the window does not freeze
+def run_preprocessing(raw_path, output_path, result):
+    try:
+        result["summary"] = preprocess(raw_path, output_path)
+    except Exception as error:
+        result["error"] = error
+
+
+# I check if the thread has finished, and if so I show the result
+def check_preprocessing(window, thread, result, output_path, database_label,
+                        message_label, bar, start_button):
+    if thread.is_alive():
+        window.after(200, lambda: check_preprocessing(window, thread, result, output_path,
+                                                      database_label, message_label,
+                                                      bar, start_button))
+        return
+
+    bar.stop()
+    start_button.config(state="normal")
+    if "error" in result:
+        message_label.config(text=f"Preprocessing failed: {result['error']}")
+    elif result["summary"]["games_saved"] == 0:
+        message_label.config(text="No games were saved, so the database is not usable.")
+    else:
+        saved = result["summary"]["games_saved"]
+        excluded = result["summary"]["games_excluded"]
+        message_label.config(text=f"Done. {saved} games saved, {excluded} excluded.")
+        database_label.config(text=output_path)
+
+
+# I start preprocessing after checking both files were chosen
+def start_preprocessing(window, raw_label, output_label, database_label,
+                        message_label, bar, start_button):
+    raw_path = raw_label.cget("text")
+    output_path = output_label.cget("text")
+
+    if raw_path == NO_RAW_FILE:
+        message_label.config(text="Please choose a raw file.")
+        return
+    if output_path == NO_OUTPUT_FILE:
+        message_label.config(text="Please choose where to save the database.")
+        return
+
+    result = {}
+    thread = threading.Thread(target=run_preprocessing, args=(raw_path, output_path, result))
+    thread.start()
+    message_label.config(text="Working...")
+    start_button.config(state="disabled")
+    bar.start()
+    check_preprocessing(window, thread, result, output_path, database_label,
+                        message_label, bar, start_button)
 
 
 # I turn the rating text into a number
@@ -199,6 +271,28 @@ def main():
 
     preprocessing_tab = ttk.Frame(notebook)
     notebook.add(preprocessing_tab, text="Preprocessing")
+
+    raw_label = ttk.Label(preprocessing_tab, text=NO_RAW_FILE)
+    raw_button = ttk.Button(preprocessing_tab, text="Choose raw file",
+                            command=lambda: choose_raw_file(raw_label))
+    raw_button.pack()
+    raw_label.pack()
+
+    output_label = ttk.Label(preprocessing_tab, text=NO_OUTPUT_FILE)
+    output_button = ttk.Button(preprocessing_tab, text="Choose where to save",
+                               command=lambda: choose_output_file(output_label))
+    output_button.pack()
+    output_label.pack()
+
+    preprocess_message = ttk.Label(preprocessing_tab, text="")
+    preprocess_bar = ttk.Progressbar(preprocessing_tab, mode="indeterminate", length=300)
+    start_button = ttk.Button(preprocessing_tab, text="Start preprocessing",
+                              command=lambda: start_preprocessing(
+                                  window, raw_label, output_label, database_label,
+                                  preprocess_message, preprocess_bar, start_button))
+    start_button.pack()
+    preprocess_bar.pack()
+    preprocess_message.pack()
 
     opening_tab = ttk.Frame(notebook)
     notebook.add(opening_tab, text="Opening popularity")
