@@ -3,39 +3,42 @@
 import sqlite3
 from pathlib import Path
 
+# The three time controls we keep, in the order we always use them.
 TIME_CONTROLS = ("bullet", "blitz", "rapid")
 
 
 def open_database(db_path):
-    """Opens the processed database read-only.
-    Raises the FileNotFoundError if the file does not exist, instead of
-    letting sqlite3 create a new empty database.
-    """
-    if not Path(db_path).is_file():
+    """Open the processed database read-only, or raise an error if it doesn't exist."""
+    path = Path(db_path).resolve()
+    if not path.is_file():
         raise FileNotFoundError(f"Database file not found: {db_path}")
-    return sqlite3.connect(f"file:{db_path}?mode=ro", uri=True)
+    # as_uri() makes a proper file:// link on any operating system
+    return sqlite3.connect(path.as_uri() + "?mode=ro", uri=True)
 
 
 def opening_popularity(db_path, time_control=None, min_rating=None, max_rating=None):
     """Return openings used in at least 1% of the matching games.
+
     Args:
         db_path: path to the processed SQLite database.
         time_control: "bullet", "blitz", "rapid", or None for all.
         min_rating: lowest game rating to include (inclusive), or None.
         max_rating: highest game rating to include (inclusive), or None.
+
     Returns:
         A list of (opening_name, percentage) pairs, most popular first.
         An empty list if no games match the filters.
+
     Games with an unknown opening are counted in the total, so the
     percentages are out of all matching games.
     """
-    # check the inputs
+    # Check the inputs before touching the database
     if time_control is not None and time_control not in TIME_CONTROLS:
         raise ValueError(f"Time control must be one of {', '.join(TIME_CONTROLS)}.")
     if min_rating is not None and max_rating is not None and min_rating > max_rating:
         raise ValueError("Minimum rating cannot be higher than maximum rating.")
 
-    #build the WHERE part from the filters that were given
+    # Build the WHERE part from whichever filters were given
     conditions = []
     values = []
     if time_control is not None:
@@ -54,7 +57,7 @@ def opening_popularity(db_path, time_control=None, min_rating=None, max_rating=N
 
     connection = open_database(db_path)
     try:
-        #total number of matching games
+        # Total number of matching games
         total = connection.execute(
             f"SELECT COUNT(*) FROM games {where}", values
         ).fetchone()[0]
@@ -62,7 +65,7 @@ def opening_popularity(db_path, time_control=None, min_rating=None, max_rating=N
         if total == 0:
             return []
 
-        #number of matching games for each opening
+        # Number of matching games for each opening
         rows = connection.execute(
             f"""
             SELECT openings.name, COUNT(*)
@@ -77,7 +80,7 @@ def opening_popularity(db_path, time_control=None, min_rating=None, max_rating=N
     finally:
         connection.close()
 
-    # turn counts into percentages and keep openings with at least 1%
+    # Turn the counts into percentages and keep openings with at least 1%
     results = []
     for name, count in rows:
         percentage = count / total * 100
@@ -85,30 +88,30 @@ def opening_popularity(db_path, time_control=None, min_rating=None, max_rating=N
             results.append((name, percentage))
     return results
 
-def most_improved(db_path, time_control):
-    """Return the ten players whose rating improved the most.
+def most_improved(db_path, time_control, limit=10):
+    """Return the players whose rating improved the most (ten by default).
 
     A player's improvement is their rating after their last game minus
     their rating before their first game, counting only games in the
     chosen time control. Games are ordered by time; games with the same
     timestamp are ordered by game_id (the order they appeared in the data).
     Players whose last game has no recorded post-game rating are excluded.
-          Args:
-          db_path: path to the processed SQLite database.
-          time_control: "bullet", "blitz" or "rapid" (required).
+
+    Args:
+        db_path: path to the processed SQLite database.
+        time_control: "bullet", "blitz" or "rapid" (required).
+        limit: how many players to return (10 by default).
+
     Returns:
-        Up to ten dictionaries with the keys "name", "start_rating",
+        Up to `limit` dictionaries with the keys "name", "start_rating",
         "final_rating", "change" and "games", biggest improvement first.
         Players with the same change are ordered by name.
         An empty list if there are no games in that time control.
-
-    If a game has no recorded rating change, the player's final rating
-    is taken from their last game that does have one.
     """
     if time_control not in TIME_CONTROLS:
         raise ValueError(f"Time control must be one of {', '.join(TIME_CONTROLS)}.")
 
-    # Each game appears twice that is, once for the white player, once for the black player.
+    # Each game appears twice, once for the white player and once for the black player
     query = """
         SELECT players.name AS name,
                games.white_rating_before AS rating_before,
@@ -163,7 +166,7 @@ def most_improved(db_path, time_control):
 
     # Sort by biggest improvement, then by name
     results.sort(key=lambda player: (-player["change"], player["name"]))
-    return results[:10]
+    return results[:limit]
 
 def get_player_names(db_path):
     """Return every player name in the database, sorted alphabetically.

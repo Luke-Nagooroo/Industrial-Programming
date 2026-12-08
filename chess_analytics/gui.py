@@ -1,27 +1,31 @@
-"""Tkinter window for the chess analytics app."""
+"""Tkinter window for the chess analytics app.
+
+Slow tasks run in the background so the window doesn't freeze, and a
+"check" function shows the result once each one is done.
+"""
 
 import sqlite3
 import threading
 import tkinter as tk
 from contextlib import closing
-from pathlib import Path
 from tkinter import filedialog
 from tkinter import ttk
 
 from matplotlib.backends.backend_tkagg import FigureCanvasTkAgg
 from matplotlib.figure import Figure
 
-from chess_analytics.analysis import most_improved, opening_popularity
+from chess_analytics.analysis import TIME_CONTROLS, most_improved, open_database, opening_popularity
 from chess_analytics.preprocessing import preprocess
 from chess_analytics.similarity import SIMILARITY_METRICS, find_similar_players
 
+# Text shown before the user picks a file
 NO_DATABASE = "No database chosen"
 NO_RAW_FILE = "No raw file chosen"
 NO_OUTPUT_FILE = "No save location chosen"
 
 
-# I let the user pick the database file
 def choose_database(label, on_change=None):
+    """Let the user pick the database file, then run on_change if given."""
     path = filedialog.askopenfilename(filetypes=[("Database files", "*.sqlite3 *.db")])
     if path:
         label.config(text=path)
@@ -29,32 +33,33 @@ def choose_database(label, on_change=None):
             on_change()
 
 
-# I let the user pick the raw file to read
 def choose_raw_file(label):
+    """Let the user pick the raw .zst file to preprocess."""
     path = filedialog.askopenfilename(filetypes=[("Compressed files", "*.zst")])
     if path:
         label.config(text=path)
 
 
-# I let the user pick where the new database is saved
 def choose_output_file(label):
+    """Let the user pick where the new database gets saved."""
     path = filedialog.asksaveasfilename(defaultextension=".sqlite3",
                                         filetypes=[("Database files", "*.sqlite3")])
     if path:
         label.config(text=path)
 
 
-# I run preprocess in a thread so the window does not freeze
 def run_preprocessing(raw_path, output_path, result):
+    """Run preprocessing in the background and store the result."""
     try:
         result["summary"] = preprocess(raw_path, output_path)
     except Exception as error:
         result["error"] = error
 
 
-# I check if the thread has finished, and if so I show the result
 def check_preprocessing(window, thread, result, output_path, database_label,
                         message_label, bar, start_button):
+    """Wait for preprocessing to finish, then show how it went."""
+    # Still running, so check again in a moment
     if thread.is_alive():
         window.after(200, lambda: check_preprocessing(window, thread, result, output_path,
                                                       database_label, message_label,
@@ -74,9 +79,9 @@ def check_preprocessing(window, thread, result, output_path, database_label,
         database_label.config(text=output_path)
 
 
-# I start preprocessing after checking both files were chosen
 def start_preprocessing(window, raw_label, output_label, database_label,
                         message_label, bar, start_button):
+    """Start preprocessing once both files have been chosen."""
     raw_path = raw_label.cget("text")
     output_path = output_label.cget("text")
 
@@ -97,8 +102,8 @@ def start_preprocessing(window, raw_label, output_label, database_label,
                         message_label, bar, start_button)
 
 
-# I turn the rating text into a number
 def read_rating(text, name):
+    """Turn the rating text into a number, or None if the box is empty."""
     text = text.strip()
     if text == "":
         return None
@@ -107,13 +112,13 @@ def read_rating(text, name):
     return int(text)
 
 
-# I draw the bar chart
 def draw_chart(figure, canvas, openings):
+    """Draw the opening popularity bar chart, or clear it if openings is empty."""
     figure.clear()
     if len(openings) > 0:
         axes = figure.add_subplot(111)
-        axes.bar([name for name, percentage in openings],
-                 [percentage for name, percentage in openings])
+        axes.bar([name for name, _ in openings],
+                 [percentage for _, percentage in openings])
         axes.set_xlabel("Opening")
         axes.set_ylabel("Percentage of games (%)")
         axes.tick_params(axis="x", labelrotation=45)
@@ -123,9 +128,9 @@ def draw_chart(figure, canvas, openings):
     canvas.draw()
 
 
-# I get the openings and show the chart
 def show_openings(database_label, time_box, min_box, max_box, message_label,
                   figure, canvas):
+    """Get the popular openings for the chosen filters and draw the chart."""
     draw_chart(figure, canvas, [])
     database_path = database_label.cget("text")
     time_control = time_box.get()
@@ -158,12 +163,9 @@ def show_openings(database_label, time_box, min_box, max_box, message_label,
 
 
 def find_player_suggestions(database_path, prefix, limit=100):
-    """Return at most 100 matches from the database."""
-    path = Path(database_path).resolve()
-    if not path.is_file():
-        raise FileNotFoundError(f"Database file not found: {path}")
+    """Return up to 100 player names that start with what was typed."""
     escaped = prefix.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
-    with closing(sqlite3.connect(path.as_uri() + "?mode=ro", uri=True)) as connection:
+    with closing(open_database(database_path)) as connection:
         rows = connection.execute(
             "SELECT name FROM players WHERE name LIKE ? ESCAPE '\\' "
             "ORDER BY name COLLATE NOCASE, name LIMIT ?",
@@ -173,9 +175,10 @@ def find_player_suggestions(database_path, prefix, limit=100):
 
 
 class PlayerSearch:
-    """search for the player in similarity tab."""
+    """Searches for player names as the user types in the similarity tab."""
 
     def __init__(self, window, database_label, player_box, message_label, names):
+        """Store the widgets the search needs."""
         self.window = window
         self.database_label = database_label
         self.player_box = player_box
@@ -186,11 +189,14 @@ class PlayerSearch:
         self.database_path = None
 
     def schedule(self, delay=300):
+        """Start a new search after a short wait."""
         self.generation += 1
         generation = self.generation
         if self.pending is not None:
             self.window.after_cancel(self.pending)
             self.pending = None
+
+        # Clear the player box if a different database was picked
         path = self.database_label.cget("text")
         if path != self.database_path:
             self.database_path = path
@@ -207,10 +213,12 @@ class PlayerSearch:
         )
 
     def start(self, path, prefix, generation):
+        """Look up the names in the background."""
         self.pending = None
         result = {}
 
         def query():
+            """Get the matching names from the database."""
             try:
                 result["names"] = find_player_suggestions(path, prefix)
             except Exception as error:
@@ -221,6 +229,7 @@ class PlayerSearch:
         self.poll(worker, result, path, prefix, generation)
 
     def poll(self, worker, result, path, prefix, generation):
+        """Wait for the lookup to finish, then fill the drop-down."""
         if generation != self.generation or self.database_label.cget("text") != path:
             return
         if worker.is_alive():
@@ -236,8 +245,8 @@ class PlayerSearch:
         self.message_label.config(text=f"{len(self.names)} suggestion.")
 
 
-# I fill the similar players table
 def fill_similar_table(table, similar):
+    """Replace the similarity table's rows with (name, distance) pairs."""
     for row in table.get_children():
         table.delete(row)
 
@@ -246,24 +255,18 @@ def fill_similar_table(table, similar):
 
 
 def run_similarity(database_path, player, metric, result, profile_cache=None):
-    """Calculate similarities without touching Tk widgets."""
+    """Find similar players in the background and store the result."""
     try:
-        if profile_cache is None:
-            result["players"] = find_similar_players(
-                database_path, player, metric
-            )
-        else:
-            result["players"] = find_similar_players(
-                database_path, player, metric,
-                profile_cache=profile_cache,
-            )
+        result["players"] = find_similar_players(
+            database_path, player, metric, profile_cache=profile_cache
+        )
     except Exception as error:
         result["error"] = error
 
 
 def check_similarity(window, thread, result, message_label, table, button,
                      database_label, database_path, player_box, player, metric_box, metric):
-    """Display a finished calculation from the Tk event loop."""
+    """Wait for the similarity search to finish, then show the results."""
     if thread.is_alive():
         window.after(200, lambda: check_similarity(
             window, thread, result, message_label, table, button,
@@ -283,9 +286,9 @@ def check_similarity(window, thread, result, message_label, table, button,
         message_label.config(text=f"Found {len(result['players'])} similar players.")
 
 
-# I find the similar players and show them
 def show_similar(window, database_label, player_box, metric_box, message_label,
                  table, names, button, similarity_cache):
+    """Check the choices, then start the similarity search."""
     fill_similar_table(table, [])
     database_path = database_label.cget("text")
     player = player_box.get()
@@ -322,8 +325,8 @@ def show_similar(window, database_label, player_box, metric_box, message_label,
                      database_label, database_path, player_box, player, metric_box, metric)
 
 
-# I fill the table with the players
 def fill_table(table, players):
+    """Replace the most-improved table's rows with the given players."""
     for row in table.get_children():
         table.delete(row)
 
@@ -333,17 +336,17 @@ def fill_table(table, players):
         table.insert("", "end", values=values)
 
 
-# The database query runs away from Tkinter's event loop.
 def run_most_improved(database_path, time_control, result):
+    """Get the most improved players in the background and store the result."""
     try:
         result["players"] = most_improved(database_path, time_control)
     except Exception as error:
         result["error"] = error
 
 
-# Tkinter widgets are updated only on the main thread.
 def check_most_improved(window, thread, result, message_label, table, show_button,
                         database_label, database_path, time_box, time_control):
+    """Wait for the most improved search to finish, then fill the table."""
     if thread.is_alive():
         window.after(200, lambda: check_most_improved(
             window, thread, result, message_label, table, show_button,
@@ -363,8 +366,8 @@ def check_most_improved(window, thread, result, message_label, table, show_butto
         message_label.config(text="")
 
 
-# I get the most improved players and show them
 def show_players(window, database_label, time_box, message_label, table, show_button):
+    """Check the choices, then start the most improved search."""
     fill_table(table, [])
     database_path = database_label.cget("text")
     time_control = time_box.get()
@@ -388,12 +391,14 @@ def show_players(window, database_label, time_box, message_label, table, show_bu
 
 
 def main():
+    """Build the window and all four tabs, then start the app."""
     window = tk.Tk()
     window.title("Chess Analytics")
     window.geometry("1050x720")
     window.minsize(850, 600)
     window.configure(background="#eef2f7")
 
+    # Colours and fonts for the whole app
     style = ttk.Style(window)
     style.theme_use("clam")
     style.configure("TFrame", background="#eef2f7")
@@ -419,6 +424,7 @@ def main():
     style.configure("Treeview.Heading", font=("Segoe UI", 10, "bold"),
                     background="#dce6f0", foreground="#25354a", padding=8)
 
+    # Header: title plus the database picker, which all the tabs share
     header = ttk.Frame(window, padding=(28, 22, 28, 14))
     header.pack(fill="x")
     ttk.Label(header, text="Chess Analytics", style="Title.TLabel").pack(anchor="w")
@@ -437,6 +443,7 @@ def main():
     notebook = ttk.Notebook(window)
     notebook.pack(fill="both", expand=True, padx=28, pady=(0, 22))
 
+    # Tab 1: Preprocessing
     preprocessing_tab = ttk.Frame(notebook, padding=24)
     notebook.add(preprocessing_tab, text="Preprocessing")
     ttk.Label(preprocessing_tab, text="Prepare a dataset", style="Section.TLabel").pack(anchor="w")
@@ -468,6 +475,7 @@ def main():
     preprocess_bar.pack(anchor="w", pady=(18, 4))
     preprocess_message.pack(anchor="w", pady=(8, 0))
 
+    # Tab 2: Opening popularity
     opening_tab = ttk.Frame(notebook, padding=24)
     notebook.add(opening_tab, text="Opening popularity")
     ttk.Label(opening_tab, text="Opening popularity", style="Section.TLabel").pack(anchor="w")
@@ -478,7 +486,7 @@ def main():
     ttk.Label(opening_controls, text="Time control", style="Field.TLabel").grid(row=0, column=0, sticky="w")
     ttk.Label(opening_controls, text="Minimum rating", style="Field.TLabel").grid(row=0, column=1, sticky="w", padx=(16, 0))
     ttk.Label(opening_controls, text="Maximum rating", style="Field.TLabel").grid(row=0, column=2, sticky="w", padx=(16, 0))
-    opening_time_box = ttk.Combobox(opening_controls, values=["all", "bullet", "blitz", "rapid"],
+    opening_time_box = ttk.Combobox(opening_controls, values=["all", *TIME_CONTROLS],
                                     state="readonly", width=17)
     opening_time_box.set("all")
     opening_time_box.grid(row=1, column=0, sticky="w", pady=(6, 0))
@@ -497,6 +505,7 @@ def main():
     chart_canvas = FigureCanvasTkAgg(chart_figure, master=opening_tab)
     chart_canvas.get_tk_widget().pack(fill="both", expand=True, pady=(8, 0))
 
+    # Tab 3: Most improved players
     improved_tab = ttk.Frame(notebook, padding=24)
     notebook.add(improved_tab, text="Most improved players")
     ttk.Label(improved_tab, text="Most improved players", style="Section.TLabel").pack(anchor="w")
@@ -505,7 +514,7 @@ def main():
     improved_controls = ttk.Frame(improved_tab)
     improved_controls.pack(fill="x")
     ttk.Label(improved_controls, text="Time control", style="Field.TLabel").pack(side="left", padx=(0, 12))
-    time_box = ttk.Combobox(improved_controls, values=["bullet", "blitz", "rapid"],
+    time_box = ttk.Combobox(improved_controls, values=list(TIME_CONTROLS),
                             state="readonly", width=18)
     time_box.pack(side="left")
     time_message = ttk.Label(improved_tab, text="", style="Status.TLabel", wraplength=850)
@@ -521,6 +530,7 @@ def main():
         player_table.column(column, width=150, anchor="w")
     player_table.pack(fill="both", expand=True, pady=(8, 0))
 
+    # Tab 4: Player similarity
     similarity_tab = ttk.Frame(notebook, padding=24)
     notebook.add(similarity_tab, text="Player similarity")
     ttk.Label(similarity_tab, text="Player similarity", style="Section.TLabel").pack(anchor="w")
@@ -536,10 +546,12 @@ def main():
     player_box = ttk.Combobox(similar_controls, width=30)
     player_box.grid(row=1, column=0, sticky="w", pady=(6, 0))
 
+    # Search for matching names as the user types
     player_search = PlayerSearch(window, database_label, player_box, similar_message, player_names)
     player_box.bind("<KeyRelease>", lambda event: player_search.schedule())
 
     def on_tab_changed(event):
+        """Refresh the player suggestions whenever the similarity tab is opened."""
         if notebook.select() == str(similarity_tab):
             player_search.schedule(0)
 

@@ -74,7 +74,7 @@ class TestSimilarityWorker(unittest.TestCase):
         metric = object()
         with patch.object(gui, 'find_similar_players', return_value=[('Bob', 2.0)]) as find:
             gui.run_similarity('sample.sqlite3', 'Alice', metric, result)
-        find.assert_called_once_with('sample.sqlite3', 'Alice', metric)
+        find.assert_called_once_with('sample.sqlite3', 'Alice', metric, profile_cache=None)
         self.assertEqual(result['players'], [('Bob', 2.0)])
 
     def test_worker_records_errors(self):

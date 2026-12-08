@@ -1,3 +1,5 @@
+"""Start the app: the GUI with no arguments, or the CLI with arguments."""
+
 import sys
 
 from chess_analytics import cli, gui

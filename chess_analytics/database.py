@@ -1,6 +1,7 @@
-import sqlite3
+"""Database tables and the helpers for saving games into them."""
 
 def create_tables(connection):
+    """Create the players, openings and games tables if they don't exist yet."""
     connection.execute(
         """
         CREATE TABLE IF NOT EXISTS players (
@@ -38,7 +39,7 @@ def create_tables(connection):
         """
     )
 def get_or_create_player(connection, name):
-    """Return the ID of a player, adding them if needed."""
+    """Return the ID of a player, adding them first if they're new."""
     connection.execute(
         "INSERT OR IGNORE INTO players (name) VALUES (?)",
         (name,),
@@ -52,7 +53,7 @@ def get_or_create_player(connection, name):
     return row[0]
 
 def get_or_create_opening(connection, name):
-    """Return the ID of an opening, adding it if needed."""
+    """Return the ID of an opening, adding it first if it's new."""
     connection.execute(
         "INSERT OR IGNORE INTO openings (name) VALUES (?)",
         (name,),
@@ -66,9 +67,11 @@ def get_or_create_opening(connection, name):
     return row[0]
 
 def save_game(connection, game_data):
-    """Save a game to the database."""
+    """Save one game to the database."""
     white_id = get_or_create_player(connection, game_data["white_name"])
     black_id = get_or_create_player(connection, game_data["black_name"])
+
+    # Some games have no known opening, so those just get NULL
     if game_data["opening"] is not None:
         opening_id = get_or_create_opening(connection, game_data["opening"])
     else:

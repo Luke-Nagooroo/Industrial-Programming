@@ -26,7 +26,7 @@ class TimeFormatSimilarity:
     no_profile_message = "{name} has no games in the database."
 
     def build_profiles(self, connection):
-        """Return {player name: (bullet %, blitz %, rapid %)}."""
+        """Return {player name: (bullet %, blitz %, rapid %)}, counting games as white and black."""
         rows = connection.execute(
             """
             SELECT players.name, player_games.time_control, COUNT(*)
@@ -91,10 +91,12 @@ class BlackOpeningSimilarity:
             GROUP BY players.name, openings.name
             """
         )
+        # Collect the counts: {player: {opening: count}}
         opening_counts = {}
         for player, opening, count in rows:
             opening_counts.setdefault(player, {})[opening] = count
 
+        # Find each player's favourite opening(s) and how often they play it
         profiles = {}
         for player, counts in opening_counts.items():
             top_count = max(counts.values())
@@ -122,11 +124,12 @@ SIMILARITY_METRICS = {
 }
 
 def database_signature(db_path):
-    """Return file details used to detect changes to the database."""
+    """Return details about the database file so we can tell if it has changed."""
     database = Path(db_path).resolve()
     wal_file = Path(str(database) + "-wal")
 
     def file_details(path):
+        """Return details about one file, or None if it doesn't exist."""
         try:
             info = path.stat()
         except FileNotFoundError:
@@ -154,6 +157,7 @@ def find_similar_players(db_path, player_name, metric, limit=10, profile_cache=N
         player_name: the player to compare everyone else with.
         metric: a similarity metric, e.g. SIMILARITY_METRICS["time-formats"].
         limit: how many players to return (10 by default).
+        profile_cache: optional dictionary to reuse profiles between searches.
 
     Returns:
         A list of up to `limit` (name, distance) pairs, most similar first.
@@ -171,6 +175,7 @@ def find_similar_players(db_path, player_name, metric, limit=10, profile_cache=N
         if found is None:
             raise PlayerNotFoundError(f"Player not found: {player_name}")
 
+        # Reuse saved profiles if the database hasn't changed, otherwise build them
         cache_key = (str(Path(db_path).resolve()), metric)
         signature = database_signature(db_path)
 
@@ -195,6 +200,7 @@ def find_similar_players(db_path, player_name, metric, limit=10, profile_cache=N
     if player_name not in profiles:
         raise ValueError(metric.no_profile_message.format(name=player_name))
 
+    # Compare the chosen player with everyone else
     target = profiles[player_name]
     results = []
     for name, profile in profiles.items():
