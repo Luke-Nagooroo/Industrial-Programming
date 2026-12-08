@@ -10,7 +10,7 @@ How to add a new similarity metric:
     2. Add an instance of it to SIMILARITY_METRICS.
     The ranking function find_similar_players() does not need to change.
 """
-
+from pathlib import Path
 import math
 
 from chess_analytics.analysis import TIME_CONTROLS, open_database
@@ -121,8 +121,28 @@ SIMILARITY_METRICS = {
     "black-openings": BlackOpeningSimilarity(),
 }
 
+def database_signature(db_path):
+    """Return file details used to detect changes to the database."""
+    database = Path(db_path).resolve()
+    wal_file = Path(str(database) + "-wal")
 
-def find_similar_players(db_path, player_name, metric, limit=10):
+    def file_details(path):
+        try:
+            info = path.stat()
+        except FileNotFoundError:
+            return None
+
+        return (
+            info.st_dev,
+            info.st_ino,
+            info.st_size,
+            info.st_mtime_ns,
+            info.st_ctime_ns,
+        )
+
+    return file_details(database), file_details(wal_file)
+
+def find_similar_players(db_path, player_name, metric, limit=10, profile_cache=None):
     """Return the players most similar to player_name according to metric.
 
     This function works with any metric object that has build_profiles(),
@@ -151,7 +171,24 @@ def find_similar_players(db_path, player_name, metric, limit=10):
         if found is None:
             raise PlayerNotFoundError(f"Player not found: {player_name}")
 
-        profiles = metric.build_profiles(connection)
+        cache_key = (str(Path(db_path).resolve()), metric)
+        signature = database_signature(db_path)
+
+        cached = (
+            profile_cache.get(cache_key)
+            if profile_cache is not None
+            else None
+        )
+
+        if cached is not None and cached[0] == signature:
+            profiles = cached[1]
+        else:
+            profiles = metric.build_profiles(connection)
+
+            if profile_cache is not None:
+                # Don't cache profiles if the files changed while building.
+                if database_signature(db_path) == signature:
+                    profile_cache[cache_key] = (signature, profiles)
     finally:
         connection.close()
 

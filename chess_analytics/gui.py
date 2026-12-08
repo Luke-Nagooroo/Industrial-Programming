@@ -3,13 +3,15 @@
 import sqlite3
 import threading
 import tkinter as tk
+from contextlib import closing
+from pathlib import Path
 from tkinter import filedialog
 from tkinter import ttk
 
 from matplotlib.backends.backend_tkagg import FigureCanvasTkAgg
 from matplotlib.figure import Figure
 
-from chess_analytics.analysis import get_player_names, most_improved, opening_popularity
+from chess_analytics.analysis import most_improved, opening_popularity
 from chess_analytics.preprocessing import preprocess
 from chess_analytics.similarity import SIMILARITY_METRICS, find_similar_players
 
@@ -19,10 +21,12 @@ NO_OUTPUT_FILE = "No save location chosen"
 
 
 # I let the user pick the database file
-def choose_database(label):
+def choose_database(label, on_change=None):
     path = filedialog.askopenfilename(filetypes=[("Database files", "*.sqlite3 *.db")])
     if path:
         label.config(text=path)
+        if on_change is not None:
+            on_change()
 
 
 # I let the user pick the raw file to read
@@ -153,30 +157,83 @@ def show_openings(database_label, time_box, min_box, max_box, message_label,
         message_label.config(text="")
 
 
-# I load the player names into the drop-down
-def load_players(database_label, player_box, message_label, names):
-    player_box.set("")
-    names.clear()
-    database_path = database_label.cget("text")
-
-    if database_path == NO_DATABASE:
-        message_label.config(text="Please choose a database.")
-        return
-
-    try:
-        names.extend(get_player_names(database_path))
-    except (OSError, sqlite3.Error) as error:
-        message_label.config(text=f"Could not read the database: {error}")
-        return
-
-    player_box.config(values=names)
-    message_label.config(text=str(len(names)) + " players loaded.")
+def find_player_suggestions(database_path, prefix, limit=100):
+    """Return at most 100 matches from the database."""
+    path = Path(database_path).resolve()
+    if not path.is_file():
+        raise FileNotFoundError(f"Database file not found: {path}")
+    escaped = prefix.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+    with closing(sqlite3.connect(path.as_uri() + "?mode=ro", uri=True)) as connection:
+        rows = connection.execute(
+            "SELECT name FROM players WHERE name LIKE ? ESCAPE '\\' "
+            "ORDER BY name COLLATE NOCASE, name LIMIT ?",
+            (escaped + "%", limit),
+        ).fetchall()
+    return [row[0] for row in rows]
 
 
-# I only keep the names that match what was typed
-def search_players(player_box, names):
-    typed = player_box.get().lower()
-    player_box.config(values=[name for name in names if typed in name.lower()])
+class PlayerSearch:
+    """search for the player in similarity tab."""
+
+    def __init__(self, window, database_label, player_box, message_label, names):
+        self.window = window
+        self.database_label = database_label
+        self.player_box = player_box
+        self.message_label = message_label
+        self.names = names
+        self.generation = 0
+        self.pending = None
+        self.database_path = None
+
+    def schedule(self, delay=300):
+        self.generation += 1
+        generation = self.generation
+        if self.pending is not None:
+            self.window.after_cancel(self.pending)
+            self.pending = None
+        path = self.database_label.cget("text")
+        if path != self.database_path:
+            self.database_path = path
+            self.player_box.set("")
+        self.names.clear()
+        self.player_box.config(values=[])
+        if path == NO_DATABASE:
+            self.message_label.config(text="Please choose a database.")
+            return
+        prefix = self.player_box.get()
+        self.message_label.config(text="Searching players...")
+        self.pending = self.window.after(
+            delay, lambda: self.start(path, prefix, generation)
+        )
+
+    def start(self, path, prefix, generation):
+        self.pending = None
+        result = {}
+
+        def query():
+            try:
+                result["names"] = find_player_suggestions(path, prefix)
+            except Exception as error:
+                result["error"] = error
+
+        worker = threading.Thread(target=query, daemon=True)
+        worker.start()
+        self.poll(worker, result, path, prefix, generation)
+
+    def poll(self, worker, result, path, prefix, generation):
+        if generation != self.generation or self.database_label.cget("text") != path:
+            return
+        if worker.is_alive():
+            self.window.after(100, lambda: self.poll(worker, result, path, prefix, generation))
+            return
+        if self.player_box.get() != prefix:
+            return
+        if "error" in result:
+            self.message_label.config(text=f"Could not read the database: {result['error']}")
+            return
+        self.names[:] = result["names"]
+        self.player_box.config(values=self.names)
+        self.message_label.config(text=f"{len(self.names)} suggestion.")
 
 
 # I fill the similar players table
@@ -188,8 +245,47 @@ def fill_similar_table(table, similar):
         table.insert("", "end", values=(name, round(distance, 3)))
 
 
+def run_similarity(database_path, player, metric, result, profile_cache=None):
+    """Calculate similarities without touching Tk widgets."""
+    try:
+        if profile_cache is None:
+            result["players"] = find_similar_players(
+                database_path, player, metric
+            )
+        else:
+            result["players"] = find_similar_players(
+                database_path, player, metric,
+                profile_cache=profile_cache,
+            )
+    except Exception as error:
+        result["error"] = error
+
+
+def check_similarity(window, thread, result, message_label, table, button,
+                     database_label, database_path, player_box, player, metric_box, metric):
+    """Display a finished calculation from the Tk event loop."""
+    if thread.is_alive():
+        window.after(200, lambda: check_similarity(
+            window, thread, result, message_label, table, button,
+            database_label, database_path, player_box, player, metric_box, metric
+        ))
+        return
+    button.config(state="normal")
+    if (database_label.cget("text") != database_path or player_box.get() != player
+            or metric_box.get() != metric):
+        message_label.config(text="Selection changed. Please search again.")
+    elif "error" in result:
+        message_label.config(text=f"Could not find similar players: {result['error']}")
+    elif not result["players"]:
+        message_label.config(text="No comparable players found.")
+    else:
+        fill_similar_table(table, result["players"])
+        message_label.config(text=f"Found {len(result['players'])} similar players.")
+
+
 # I find the similar players and show them
-def show_similar(database_label, player_box, metric_box, message_label, table, names):
+def show_similar(window, database_label, player_box, metric_box, message_label,
+                 table, names, button, similarity_cache):
     fill_similar_table(table, [])
     database_path = database_label.cget("text")
     player = player_box.get()
@@ -204,18 +300,26 @@ def show_similar(database_label, player_box, metric_box, message_label, table, n
     if metric == "":
         message_label.config(text="Please pick a similarity type.")
         return
-
-    try:
-        similar = find_similar_players(database_path, player, SIMILARITY_METRICS[metric])
-    except (OSError, sqlite3.Error, ValueError) as error:
-        message_label.config(text=f"Could not find similar players: {error}")
-        return
-
-    if len(similar) == 0:
-        message_label.config(text="No similar players found for " + player + ".")
-    else:
-        fill_similar_table(table, similar)
-        message_label.config(text="Found " + str(len(similar)) + " similar players.")
+    if similarity_cache["database"] != database_path:
+        similarity_cache["database"] = database_path
+        similarity_cache["profiles"] = {}
+    result = {}
+    worker = threading.Thread(
+        target=run_similarity,
+        args=(
+            database_path,
+            player,
+            SIMILARITY_METRICS[metric],
+            result,
+            similarity_cache["profiles"],
+        ),
+        daemon=True,
+    )
+    button.config(state="disabled")
+    message_label.config(text="Finding similar players...")
+    worker.start()
+    check_similarity(window, worker, result, message_label, table, button,
+                     database_label, database_path, player_box, player, metric_box, metric)
 
 
 # I fill the table with the players
@@ -229,8 +333,38 @@ def fill_table(table, players):
         table.insert("", "end", values=values)
 
 
+# The database query runs away from Tkinter's event loop.
+def run_most_improved(database_path, time_control, result):
+    try:
+        result["players"] = most_improved(database_path, time_control)
+    except Exception as error:
+        result["error"] = error
+
+
+# Tkinter widgets are updated only on the main thread.
+def check_most_improved(window, thread, result, message_label, table, show_button,
+                        database_label, database_path, time_box, time_control):
+    if thread.is_alive():
+        window.after(200, lambda: check_most_improved(
+            window, thread, result, message_label, table, show_button,
+            database_label, database_path, time_box, time_control
+        ))
+        return
+
+    show_button.config(state="normal")
+    if database_label.cget("text") != database_path or time_box.get() != time_control:
+        message_label.config(text="Selection changed. Please search again.")
+    elif "error" in result:
+        message_label.config(text=f"Could not read the database: {result['error']}")
+    elif not result["players"]:
+        message_label.config(text="No players found for that time control.")
+    else:
+        fill_table(table, result["players"])
+        message_label.config(text="")
+
+
 # I get the most improved players and show them
-def show_players(database_label, time_box, message_label, table):
+def show_players(window, database_label, time_box, message_label, table, show_button):
     fill_table(table, [])
     database_path = database_label.cget("text")
     time_control = time_box.get()
@@ -242,150 +376,191 @@ def show_players(database_label, time_box, message_label, table):
         message_label.config(text="Please pick a time control.")
         return
 
-    try:
-        players = most_improved(database_path, time_control)
-    except (OSError, sqlite3.Error) as error:
-        message_label.config(text=f"Could not read the database: {error}")
-        return
-
-    if len(players) == 0:
-        message_label.config(text="No players found for " + time_control + ".")
-    else:
-        fill_table(table, players)
-        message_label.config(text="")
+    result = {}
+    thread = threading.Thread(
+        target=run_most_improved, args=(database_path, time_control, result), daemon=True
+    )
+    show_button.config(state="disabled")
+    message_label.config(text="Working...")
+    thread.start()
+    check_most_improved(window, thread, result, message_label, table, show_button,
+                        database_label, database_path, time_box, time_control)
 
 
 def main():
     window = tk.Tk()
     window.title("Chess Analytics")
-    window.geometry("900x600")
+    window.geometry("1050x720")
+    window.minsize(850, 600)
+    window.configure(background="#eef2f7")
 
-    database_label = ttk.Label(window, text=NO_DATABASE)
-    database_button = ttk.Button(window, text="Choose database",
-                                 command=lambda: choose_database(database_label))
-    database_button.pack()
-    database_label.pack()
+    style = ttk.Style(window)
+    style.theme_use("clam")
+    style.configure("TFrame", background="#eef2f7")
+    style.configure("TLabel", background="#eef2f7", foreground="#25354a",
+                    font=("Segoe UI", 10))
+    style.configure("Title.TLabel", font=("Segoe UI", 22, "bold"), foreground="#142c48")
+    style.configure("Subtitle.TLabel", font=("Segoe UI", 10), foreground="#63748a")
+    style.configure("Section.TLabel", font=("Segoe UI", 15, "bold"), foreground="#142c48")
+    style.configure("Field.TLabel", font=("Segoe UI", 9, "bold"), foreground="#40536b")
+    style.configure("Status.TLabel", foreground="#426180", font=("Segoe UI", 10))
+    style.configure("TButton", font=("Segoe UI", 10), padding=(14, 8))
+    style.configure("Accent.TButton", background="#275b85", foreground="white",
+                    font=("Segoe UI", 10, "bold"), padding=(16, 9))
+    style.map("Accent.TButton", background=[("disabled", "#a7b5c4"),
+                                            ("active", "#1c466b")],
+              foreground=[("disabled", "#edf1f5")])
+    style.configure("TNotebook", background="#eef2f7", borderwidth=0)
+    style.configure("TNotebook.Tab", padding=(18, 10), font=("Segoe UI", 10))
+    style.map("TNotebook.Tab", background=[("selected", "#ffffff")],
+              foreground=[("selected", "#205a88")])
+    style.configure("Treeview", rowheight=30, font=("Segoe UI", 10),
+                    background="white", fieldbackground="white", foreground="#25354a")
+    style.configure("Treeview.Heading", font=("Segoe UI", 10, "bold"),
+                    background="#dce6f0", foreground="#25354a", padding=8)
+
+    header = ttk.Frame(window, padding=(28, 22, 28, 14))
+    header.pack(fill="x")
+    ttk.Label(header, text="Chess Analytics", style="Title.TLabel").pack(anchor="w")
+    ttk.Label(header, text="Explore Lichess games and player statistics",
+              style="Subtitle.TLabel").pack(anchor="w", pady=(2, 15))
+
+    database_row = ttk.Frame(header)
+    database_row.pack(fill="x")
+    database_label = ttk.Label(database_row, text=NO_DATABASE, style="Status.TLabel")
+    database_button = ttk.Button(database_row, text="Choose database",
+                                 command=lambda: choose_database(
+                                     database_label, lambda: player_search.schedule(0)))
+    database_button.pack(side="left")
+    database_label.pack(side="left", fill="x", expand=True, padx=(14, 0))
 
     notebook = ttk.Notebook(window)
-    notebook.pack(fill="both", expand=True)
+    notebook.pack(fill="both", expand=True, padx=28, pady=(0, 22))
 
-    preprocessing_tab = ttk.Frame(notebook)
+    preprocessing_tab = ttk.Frame(notebook, padding=24)
     notebook.add(preprocessing_tab, text="Preprocessing")
+    ttk.Label(preprocessing_tab, text="Prepare a dataset", style="Section.TLabel").pack(anchor="w")
+    ttk.Label(preprocessing_tab, text="Choose a compressed PGN file and where to save the database.",
+              style="Subtitle.TLabel").pack(anchor="w", pady=(3, 20))
 
-    raw_label = ttk.Label(preprocessing_tab, text=NO_RAW_FILE)
-    raw_button = ttk.Button(preprocessing_tab, text="Choose raw file",
-                            command=lambda: choose_raw_file(raw_label))
-    raw_button.pack()
-    raw_label.pack()
+    ttk.Label(preprocessing_tab, text="RAW DATA FILE", style="Field.TLabel").pack(anchor="w")
+    raw_row = ttk.Frame(preprocessing_tab)
+    raw_row.pack(fill="x", pady=(6, 18))
+    raw_label = ttk.Label(raw_row, text=NO_RAW_FILE, style="Status.TLabel")
+    ttk.Button(raw_row, text="Choose raw file", command=lambda: choose_raw_file(raw_label)).pack(side="left")
+    raw_label.pack(side="left", fill="x", expand=True, padx=(14, 0))
 
-    output_label = ttk.Label(preprocessing_tab, text=NO_OUTPUT_FILE)
-    output_button = ttk.Button(preprocessing_tab, text="Choose where to save",
-                               command=lambda: choose_output_file(output_label))
-    output_button.pack()
-    output_label.pack()
+    ttk.Label(preprocessing_tab, text="OUTPUT DATABASE", style="Field.TLabel").pack(anchor="w")
+    output_row = ttk.Frame(preprocessing_tab)
+    output_row.pack(fill="x", pady=(6, 22))
+    output_label = ttk.Label(output_row, text=NO_OUTPUT_FILE, style="Status.TLabel")
+    ttk.Button(output_row, text="Choose where to save",
+               command=lambda: choose_output_file(output_label)).pack(side="left")
+    output_label.pack(side="left", fill="x", expand=True, padx=(14, 0))
 
-    preprocess_message = ttk.Label(preprocessing_tab, text="")
-    preprocess_bar = ttk.Progressbar(preprocessing_tab, mode="indeterminate", length=300)
-    start_button = ttk.Button(preprocessing_tab, text="Start preprocessing",
+    preprocess_message = ttk.Label(preprocessing_tab, text="", style="Status.TLabel", wraplength=850)
+    preprocess_bar = ttk.Progressbar(preprocessing_tab, mode="indeterminate", length=360)
+    start_button = ttk.Button(preprocessing_tab, text="Start preprocessing", style="Accent.TButton",
                               command=lambda: start_preprocessing(
                                   window, raw_label, output_label, database_label,
                                   preprocess_message, preprocess_bar, start_button))
-    start_button.pack()
-    preprocess_bar.pack()
-    preprocess_message.pack()
+    start_button.pack(anchor="w")
+    preprocess_bar.pack(anchor="w", pady=(18, 4))
+    preprocess_message.pack(anchor="w", pady=(8, 0))
 
-    opening_tab = ttk.Frame(notebook)
+    opening_tab = ttk.Frame(notebook, padding=24)
     notebook.add(opening_tab, text="Opening popularity")
-
-    opening_time_label = ttk.Label(opening_tab, text="Time control:")
-    opening_time_label.pack()
-    opening_time_box = ttk.Combobox(opening_tab, values=["all", "bullet", "blitz", "rapid"],
-                                    state="readonly")
+    ttk.Label(opening_tab, text="Opening popularity", style="Section.TLabel").pack(anchor="w")
+    ttk.Label(opening_tab, text="Explore openings by time control and game rating.",
+              style="Subtitle.TLabel").pack(anchor="w", pady=(3, 16))
+    opening_controls = ttk.Frame(opening_tab)
+    opening_controls.pack(fill="x")
+    ttk.Label(opening_controls, text="Time control", style="Field.TLabel").grid(row=0, column=0, sticky="w")
+    ttk.Label(opening_controls, text="Minimum rating", style="Field.TLabel").grid(row=0, column=1, sticky="w", padx=(16, 0))
+    ttk.Label(opening_controls, text="Maximum rating", style="Field.TLabel").grid(row=0, column=2, sticky="w", padx=(16, 0))
+    opening_time_box = ttk.Combobox(opening_controls, values=["all", "bullet", "blitz", "rapid"],
+                                    state="readonly", width=17)
     opening_time_box.set("all")
-    opening_time_box.pack()
-
-    min_label = ttk.Label(opening_tab, text="Minimum rating (optional):")
-    min_label.pack()
-    min_box = ttk.Entry(opening_tab)
-    min_box.pack()
-
-    max_label = ttk.Label(opening_tab, text="Maximum rating (optional):")
-    max_label.pack()
-    max_box = ttk.Entry(opening_tab)
-    max_box.pack()
-
-    opening_message = ttk.Label(opening_tab, text="")
-    chart_button = ttk.Button(opening_tab, text="Show chart",
+    opening_time_box.grid(row=1, column=0, sticky="w", pady=(6, 0))
+    min_box = ttk.Entry(opening_controls, width=17)
+    min_box.grid(row=1, column=1, sticky="w", padx=(16, 0), pady=(6, 0))
+    max_box = ttk.Entry(opening_controls, width=17)
+    max_box.grid(row=1, column=2, sticky="w", padx=(16, 0), pady=(6, 0))
+    opening_message = ttk.Label(opening_tab, text="", style="Status.TLabel", wraplength=850)
+    chart_button = ttk.Button(opening_controls, text="Show chart", style="Accent.TButton",
                               command=lambda: show_openings(database_label, opening_time_box,
                                                             min_box, max_box, opening_message,
                                                             chart_figure, chart_canvas))
-    chart_button.pack()
-    opening_message.pack()
-
-    chart_figure = Figure()
+    chart_button.grid(row=1, column=3, sticky="w", padx=(20, 0))
+    opening_message.pack(anchor="w", pady=(10, 4))
+    chart_figure = Figure(facecolor="white")
     chart_canvas = FigureCanvasTkAgg(chart_figure, master=opening_tab)
-    chart_canvas.get_tk_widget().pack(fill="both", expand=True)
+    chart_canvas.get_tk_widget().pack(fill="both", expand=True, pady=(8, 0))
 
-    improved_tab = ttk.Frame(notebook)
+    improved_tab = ttk.Frame(notebook, padding=24)
     notebook.add(improved_tab, text="Most improved players")
-
-    time_label = ttk.Label(improved_tab, text="Time control:")
-    time_label.pack()
-
-    time_box = ttk.Combobox(improved_tab, values=["bullet", "blitz", "rapid"],
-                            state="readonly")
-    time_box.pack()
-
-    time_message = ttk.Label(improved_tab, text="")
-    show_button = ttk.Button(improved_tab, text="Show players",
-                             command=lambda: show_players(database_label, time_box,
-                                                          time_message, player_table))
-    show_button.pack()
-    time_message.pack()
-
+    ttk.Label(improved_tab, text="Most improved players", style="Section.TLabel").pack(anchor="w")
+    ttk.Label(improved_tab, text="Compare rating changes within a time control.",
+              style="Subtitle.TLabel").pack(anchor="w", pady=(3, 16))
+    improved_controls = ttk.Frame(improved_tab)
+    improved_controls.pack(fill="x")
+    ttk.Label(improved_controls, text="Time control", style="Field.TLabel").pack(side="left", padx=(0, 12))
+    time_box = ttk.Combobox(improved_controls, values=["bullet", "blitz", "rapid"],
+                            state="readonly", width=18)
+    time_box.pack(side="left")
+    time_message = ttk.Label(improved_tab, text="", style="Status.TLabel", wraplength=850)
+    show_button = ttk.Button(improved_controls, text="Show players", style="Accent.TButton",
+                             command=lambda: show_players(window, database_label, time_box,
+                                                          time_message, player_table, show_button))
+    show_button.pack(side="left", padx=(16, 0))
+    time_message.pack(anchor="w", pady=(12, 4))
     player_columns = ("Name", "Start rating", "Final rating", "Change", "Games")
     player_table = ttk.Treeview(improved_tab, columns=player_columns, show="headings")
     for column in player_columns:
         player_table.heading(column, text=column)
-        player_table.column(column, width=150)
-    player_table.pack(fill="both", expand=True)
+        player_table.column(column, width=150, anchor="w")
+    player_table.pack(fill="both", expand=True, pady=(8, 0))
 
-    similarity_tab = ttk.Frame(notebook)
+    similarity_tab = ttk.Frame(notebook, padding=24)
     notebook.add(similarity_tab, text="Player similarity")
-
+    ttk.Label(similarity_tab, text="Player similarity", style="Section.TLabel").pack(anchor="w")
+    ttk.Label(similarity_tab, text="Find players with similar time formats or black-opening preferences.",
+              style="Subtitle.TLabel").pack(anchor="w", pady=(3, 16))
+    similar_controls = ttk.Frame(similarity_tab)
+    similar_controls.pack(fill="x")
+    ttk.Label(similar_controls, text="Player (type the start of a name)", style="Field.TLabel").grid(row=0, column=0, sticky="w")
+    ttk.Label(similar_controls, text="Similarity type", style="Field.TLabel").grid(row=0, column=1, sticky="w", padx=(16, 0))
     player_names = []
-    similar_message = ttk.Label(similarity_tab, text="")
+    similar_message = ttk.Label(similarity_tab, text="", style="Status.TLabel", wraplength=850)
+    similarity_cache = {"database": None, "profiles": {}}
+    player_box = ttk.Combobox(similar_controls, width=30)
+    player_box.grid(row=1, column=0, sticky="w", pady=(6, 0))
 
-    load_button = ttk.Button(similarity_tab, text="Load players",
-                             command=lambda: load_players(database_label, player_box,
-                                                          similar_message, player_names))
-    load_button.pack()
+    player_search = PlayerSearch(window, database_label, player_box, similar_message, player_names)
+    player_box.bind("<KeyRelease>", lambda event: player_search.schedule())
 
-    player_label = ttk.Label(similarity_tab, text="Player (type to search):")
-    player_label.pack()
-    player_box = ttk.Combobox(similarity_tab)
-    player_box.bind("<KeyRelease>", lambda event: search_players(player_box, player_names))
-    player_box.pack()
+    def on_tab_changed(event):
+        if notebook.select() == str(similarity_tab):
+            player_search.schedule(0)
 
-    metric_label = ttk.Label(similarity_tab, text="Similarity type:")
-    metric_label.pack()
-    metric_box = ttk.Combobox(similarity_tab, values=list(SIMILARITY_METRICS),
-                              state="readonly")
-    metric_box.pack()
+    notebook.bind("<<NotebookTabChanged>>", on_tab_changed)
 
-    similar_button = ttk.Button(similarity_tab, text="Find similar players",
-                                command=lambda: show_similar(database_label, player_box,
+    metric_box = ttk.Combobox(similar_controls, values=list(SIMILARITY_METRICS),
+                              state="readonly", width=19)
+    metric_box.grid(row=1, column=1, sticky="w", padx=(16, 0), pady=(6, 0))
+    similar_button = ttk.Button(similar_controls, text="Find similar players", style="Accent.TButton",
+                                command=lambda: show_similar(window, database_label, player_box,
                                                              metric_box, similar_message,
-                                                             similar_table, player_names))
-    similar_button.pack()
-    similar_message.pack()
-
+                                                             similar_table, player_names,
+                                                             similar_button, similarity_cache))
+    similar_button.grid(row=1, column=2, sticky="w", padx=(20, 0))
+    similar_message.pack(anchor="w", pady=(12, 4))
     similar_columns = ("Name", "Distance")
     similar_table = ttk.Treeview(similarity_tab, columns=similar_columns, show="headings")
     for column in similar_columns:
         similar_table.heading(column, text=column)
-        similar_table.column(column, width=150)
-    similar_table.pack(fill="both", expand=True)
+        similar_table.column(column, width=150, anchor="w")
+    similar_table.pack(fill="both", expand=True, pady=(8, 0))
 
     window.mainloop()
 

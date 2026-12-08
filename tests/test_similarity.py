@@ -1,6 +1,7 @@
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 from chess_analytics.similarity import (
     SIMILARITY_METRICS,
@@ -113,6 +114,121 @@ class TestFindSimilarPlayers(SimilarityTestCase):
         results = find_similar_players(self.db_path, "Tom", GameCountSimilarity())
         self.assertResults(results, [("Ann", 1), ("Cat", 1), ("Cat2", 1), ("Ben", 2)])
 
+    def test_repeated_search_reuses_profiles(self):
+        build_database(self.db_path, [
+            game("Tom", "Ann", "bullet"),
+            game("Tom", "Ann", "blitz"),
+        ])
+
+        metric = SIMILARITY_METRICS["time-formats"]
+        profile_cache = {}
+
+        with patch.object(
+            metric,
+            "build_profiles",
+            wraps=metric.build_profiles,
+        ) as build_profiles:
+            first = find_similar_players(
+                self.db_path, "Tom", metric, profile_cache=profile_cache
+            )
+            second = find_similar_players(
+                self.db_path, "Tom", metric, profile_cache=profile_cache
+            )
+
+        self.assertEqual(first, second)
+        self.assertEqual(build_profiles.call_count, 1)
+    def test_different_metrics_build_separate_profiles(self):
+        build_database(self.db_path, [
+            game("Ann", "Tom", "blitz", "Italian Game"),
+            game("Bob", "Tom", "bullet", "French Defense"),
+        ])
+
+        time_metric = SIMILARITY_METRICS["time-formats"]
+        opening_metric = SIMILARITY_METRICS["black-openings"]
+        profile_cache = {}
+
+        with patch.object(
+            time_metric,
+            "build_profiles",
+            wraps=time_metric.build_profiles,
+        ) as build_time, patch.object(
+            opening_metric,
+            "build_profiles",
+            wraps=opening_metric.build_profiles,
+        ) as build_openings:
+            find_similar_players(
+                self.db_path, "Tom", time_metric,
+                profile_cache=profile_cache,
+            )
+            find_similar_players(
+                self.db_path, "Tom", opening_metric,
+                profile_cache=profile_cache,
+            )
+
+        self.assertEqual(build_time.call_count, 1)
+        self.assertEqual(build_openings.call_count, 1)
+
+    def test_cache_is_refreshed_when_database_changes(self):
+        build_database(self.db_path, [
+            game("Tom", "Ann", "blitz"),
+        ])
+
+        metric = SIMILARITY_METRICS["time-formats"]
+        profile_cache = {}
+
+        with patch.object(
+            metric,
+            "build_profiles",
+            wraps=metric.build_profiles,
+        ) as build_profiles:
+            first = find_similar_players(
+                self.db_path, "Tom", metric,
+                profile_cache=profile_cache,
+            )
+
+            # Add another game to the same database.
+            build_database(self.db_path, [
+                game("Tom", "Bob", "rapid"),
+            ])
+
+            second = find_similar_players(
+                self.db_path, "Tom", metric,
+                profile_cache=profile_cache,
+            )
+
+        self.assertEqual(build_profiles.call_count, 2)
+        self.assertNotIn("Bob", [name for name, _ in first])
+        self.assertIn("Bob", [name for name, _ in second])
+    def test_different_databases_use_separate_profiles(self):
+        other_path = self.db_path.parent / "other.sqlite3"
+
+        build_database(self.db_path, [
+            game("Tom", "Ann", "blitz"),
+        ])
+        build_database(other_path, [
+            game("Tom", "Bob", "rapid"),
+        ])
+
+        metric = SIMILARITY_METRICS["time-formats"]
+        profile_cache = {}
+
+        with patch.object(
+            metric,
+            "build_profiles",
+            wraps=metric.build_profiles,
+        ) as build_profiles:
+            first = find_similar_players(
+                self.db_path, "Tom", metric,
+                profile_cache=profile_cache,
+            )
+            second = find_similar_players(
+                other_path, "Tom", metric,
+                profile_cache=profile_cache,
+            )
+
+        self.assertEqual(build_profiles.call_count, 2)
+        self.assertEqual([name for name, _ in first], ["Ann"])
+        self.assertEqual([name for name, _ in second], ["Bob"])
 
 if __name__ == "__main__":
     unittest.main()

@@ -105,9 +105,9 @@ def main(argv=None):
             "--time-control can only be used with "
             "--popular-openings or --top10."
         )
-    if args.popular_openings:                         # add
-        if args.datafile is None:                     # add
-            parser.error("--popular-openings requires --datafile.")  # add
+    if args.popular_openings:
+        if args.datafile is None:
+            parser.error("--popular-openings requires --datafile.")
 
         try:
             openings = opening_popularity(
@@ -154,7 +154,7 @@ def main(argv=None):
             for player in players:
                 print(
                     f"{player['name']}: "
-                    f"{player['start_rating']} → {player['final_rating']} "
+                    f"{player['start_rating']} -> {player['final_rating']} "
                     f"(change: {player['change']:+}, "
                     f"games: {player['games']})"
                 )
